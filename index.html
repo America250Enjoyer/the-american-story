@@ -5,8 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="theme-color" content="#060b1c">
 <title>The American Story — American History Trivia Duels</title>
-<!-- PeerJS: peer-to-peer connections for online duels (free public signaling server) -->
-<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<!-- Firebase: online rooms run through this game's Firebase Realtime Database (works on almost any network) -->
+<script type="module">
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
+  import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+  import { getDatabase, ref, child, push, set, remove, get, onValue, onChildAdded, onChildChanged, onChildRemoved,
+           onDisconnect, serverTimestamp, runTransaction, query, orderByKey, startAt } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+  // Public web settings for this game's Firebase project (safe to include in a website).
+  const app = initializeApp({
+    apiKey: "AIzaSyCKqV_xU2PbQ6OgQoOwL96fhqqFTory9Es",
+    authDomain: "the-american-story.firebaseapp.com",
+    databaseURL: "https://the-american-story-default-rtdb.firebaseio.com",
+    projectId: "the-american-story",
+    storageBucket: "the-american-story.firebasestorage.app",
+    messagingSenderId: "397841569891",
+    appId: "1:397841569891:web:c8eceef429224f862c0056",
+  });
+  window.FB = { auth: getAuth(app), db: getDatabase(app), signInAnonymously, ref, child, push, set, remove, get, onValue,
+                onChildAdded, onChildChanged, onChildRemoved, onDisconnect, serverTimestamp, runTransaction, query, orderByKey, startAt };
+  window.dispatchEvent(new Event("fb-ready"));
+</script>
 <style>
   :root {
     --bg: #060b1c;            /* deep Old Glory navy */
@@ -764,8 +782,8 @@ let stateRegion = "All";
 const MAX_PLAYERS = 4;
 const PCOLORS = ["#4f8cff", "#ff4d5e", "#ffc53d", "#2ee6a6"]; // player colors: blue, red, gold, green
 let peer = null, isHost = false, me = 0, roomCode = "";
-let guests = [];       // host only: [{ c: connection, name, avatar, pi: player index in the current match }]
-let hostConn = null;   // guest only: connection to the host
+let guests = [];       // host only: [{ uid, c: { open, send }, name, avatar, pi: player index in the current match, last }]
+let hostConn = null;   // guest only: { open } while connected to the host's room
 let lobby = [];        // guest only: players in the room, as last announced by the host
 
 const $ = id => document.getElementById(id);
@@ -1106,36 +1124,63 @@ function closeSheet() {
 }
 $("sheetClose").onclick = closeSheet;
 
-// ---------- ONLINE ROOMS (PeerJS, up to 4 players) ----------
+// ---------- ONLINE ROOMS (Firebase Realtime Database, up to 4 players) ----------
+// Everyone talks through the database, so it works on cellular data, home Wi-Fi and most other networks.
+//   rooms/CODE/host            the host's id (the room exists while this is set)
+//   rooms/CODE/players/UID      each guest's name/avatar + a "seen" heartbeat
+//   rooms/CODE/toHost/…         messages from guests to the host
+//   rooms/CODE/toAll/…          broadcasts from the host to every guest
+//   rooms/CODE/toUser/UID/…     private messages from the host to one guest
+// Messages are stored as JSON text so arrays with empty slots survive the trip.
 function onlineStatus(html) { $("onlineStatus").innerHTML = html; }
 function myName() { const p = currentPlayer(); return p ? p.name : (isHost ? "Host" : "Guest"); }
 function myAvatar() { const p = currentPlayer(); return p && presById(p.avatar) ? p.avatar : null; }
 // Avatar for player index p in the current game (the computer gets a robot).
 function av(p, size) { return avatarHTML(game && game.avatars ? game.avatars[p] : null, size, mode === "cpu" && p === 1 ? "🤖" : "👤"); }
 function makeCode() { const A = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"; return Array.from({ length: 5 }, () => A[Math.floor(Math.random() * A.length)]).join(""); }
+
+let fbUid = null, roomRef = null, unsubs = [];
+function fbReady() {
+  return new Promise((res, rej) => {
+    if (window.FB) return res(window.FB);
+    const t = setTimeout(() => rej(new Error("firebase-load")), 12000);
+    window.addEventListener("fb-ready", () => { clearTimeout(t); res(window.FB); }, { once: true });
+  });
+}
+async function fbSignIn() {
+  const F = await fbReady();
+  if (!F.auth.currentUser) await F.signInAnonymously(F.auth);
+  fbUid = F.auth.currentUser.uid;
+  return F;
+}
+const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), ms))]);
+const pack = m => ({ j: JSON.stringify(m) });
+const unpack = snap => { try { return JSON.parse((snap.val() || {}).j); } catch { return null; } };
+const listen = unsub => unsubs.push(unsub);
+
 // Guest: send to the host. Host: send to every guest in the room.
 function send(msg) {
-  if (isHost) guests.forEach(g => { if (g.c.open) g.c.send(msg); });
-  else if (hostConn && hostConn.open) hostConn.send(msg);
+  const F = window.FB;
+  if (!F || !roomRef) return;
+  if (isHost) F.push(F.child(roomRef, "toAll"), pack(msg)).catch(() => {});
+  else if (hostConn && hostConn.open) F.push(F.child(roomRef, "toHost"), { from: fbUid, ...pack(msg) }).catch(() => {});
 }
-function peerAvailable() {
-  if (typeof Peer !== "undefined") return true;
-  onlineStatus("⚠️ Online play couldn't load. Check your internet connection (or whether your network blocks unpkg.com / peerjs.com).");
-  return false;
-}
-// Heartbeat: everyone pings every 2 s. A closed tab doesn't always fire a "disconnected" event,
-// so anyone silent for 9 s is treated as gone (guests on the host; the host on each guest).
-const PING_MS = 2000, SILENT_MS = 9000;
+function sendToUser(uid, msg) { const F = window.FB; if (F && roomRef) F.push(F.child(roomRef, "toUser/" + uid), pack(msg)).catch(() => {}); }
+
+// Heartbeat: every 3 s the host stamps "hostSeen" and each guest stamps its "seen".
+// Anyone silent for 12 s is treated as gone (a closed tab or lost signal doesn't always say goodbye).
+const PING_MS = 3000, SILENT_MS = 12000;
 let heartbeat = null, hostLast = 0;
 function startHeartbeat() {
   clearInterval(heartbeat);
   heartbeat = setInterval(() => {
-    const now = Date.now();
+    const F = window.FB, now = Date.now();
+    if (!F || !roomRef) return;
     if (isHost) {
-      send({ t: "ping" });
-      [...guests].forEach(g => { if (now - g.last > SILENT_MS) { try { g.c.close(); } catch {} guestLeft(g); } });
+      F.set(F.child(roomRef, "hostSeen"), F.serverTimestamp()).catch(() => {});
+      [...guests].forEach(g => { if (now - g.last > SILENT_MS) { F.remove(F.child(roomRef, "players/" + g.uid)).catch(() => {}); guestLeft(g); } });
     } else if (hostConn) {
-      send({ t: "ping" });
+      F.set(F.child(roomRef, "players/" + fbUid + "/seen"), F.serverTimestamp()).catch(() => {});
       if (hostLast && now - hostLast > SILENT_MS) hostLeft();
     }
   }, PING_MS);
@@ -1143,10 +1188,15 @@ function startHeartbeat() {
 function closeOnline() {
   stopTimers();
   clearInterval(heartbeat); heartbeat = null; hostLast = 0;
-  const p = peer, conns = [...guests.map(g => g.c), hostConn].filter(Boolean);
-  peer = null; hostConn = null; guests = []; lobby = []; roomCode = "";
-  conns.forEach(c => { try { c.close(); } catch {} });
-  try { p && p.destroy(); } catch {}
+  unsubs.forEach(u => { try { u(); } catch {} }); unsubs = [];
+  const F = window.FB, r = roomRef;
+  if (F && r) {
+    try {
+      if (isHost) { F.onDisconnect(r).cancel(); F.remove(r).catch(() => {}); } // closing the room tells every guest
+      else { const pr = F.child(r, "players/" + fbUid); F.onDisconnect(pr).cancel(); F.remove(pr).catch(() => {}); }
+    } catch {}
+  }
+  roomRef = null; peer = null; hostConn = null; guests = []; lobby = []; roomCode = "";
 }
 function inMatch() { return !!(game && game.phase !== "done" && $("game").classList.contains("active")); }
 
@@ -1155,7 +1205,7 @@ function lobbyPlayers() {
   return isHost ? [{ name: myName(), avatar: myAvatar() }, ...guests.filter(g => g.name).map(g => ({ name: g.name, avatar: g.avatar }))] : lobby;
 }
 function renderLobby() {
-  if (!peer) return;
+  if (!roomRef) return;
   const ps = lobbyPlayers();
   const chips = ps.map((p, i) => `<span class="lobby-p">${avatarHTML(p.avatar, 28)}${esc(p.name)}${i === 0 ? " <small>HOST</small>" : ""}</span>`)
     .concat(Array.from({ length: Math.max(0, MAX_PLAYERS - ps.length) }, () => '<span class="lobby-p empty">Open seat</span>')).join("");
@@ -1167,65 +1217,95 @@ function renderLobby() {
 function broadcastLobby() { if (isHost) send({ t: "lobby", players: lobbyPlayers() }); }
 
 const CONNECT_TIMEOUT_MS = 15000;
-const NET_TIPS = '<ul class="match-rules" style="text-align:left;display:inline-block;margin-top:6px">' +
-  '<li>Put both devices on the <b>same home Wi‑Fi</b>, or</li><li>connect the computer to a <b>phone hotspot</b>, or</li><li>play from two phones on cellular data.</li></ul>';
-const NET_HELP_LINK = "⚠️ Couldn't connect to the host's device. This usually happens when one device is on a <b>work or school network</b> that blocks direct connections between devices. Try:<br>" + NET_TIPS;
-const NET_HELP_SERVICE = "⚠️ Couldn't reach the online matchmaking service. Your network may be blocking it (common on <b>work or school networks</b>). Try:<br>" + NET_TIPS;
-
-function createRoom(attempt = 0) {
-  if (!peerAvailable()) return;
-  closeOnline();
-  isHost = true; me = 0;
-  roomCode = makeCode();
-  onlineStatus("Creating room…");
-  const p = peer = new Peer(ROOM_PREFIX + roomCode);
-  refreshHome();
-  // If the matchmaking service can't be reached (often blocked on work/school networks), say so instead of hanging.
-  const openTimer = setTimeout(() => { if (peer === p && !p.open) { closeOnline(); refreshHome(); onlineStatus(NET_HELP_SERVICE); } }, CONNECT_TIMEOUT_MS);
-  p.on("open", () => { clearTimeout(openTimer); renderLobby(); startHeartbeat(); });
-  p.on("connection", c => {
-    // Turn people away if the room is full or a match is already running.
-    const full = guests.length >= MAX_PLAYERS - 1, busy = inMatch();
-    if (full || busy) { c.on("open", () => { c.send({ t: full ? "full" : "busy" }); setTimeout(() => c.close(), 500); }); return; }
-    const g = { c, name: null, avatar: null, pi: null, last: Date.now() };
-    guests.push(g);
-    c.on("data", m => { g.last = Date.now(); onHostMessage(g, m); });
-    c.on("close", () => guestLeft(g));
-    c.on("error", () => guestLeft(g));
-  });
-  p.on("error", err => {
-    if (peer !== p) return;
-    if (err.type === "unavailable-id" && attempt < 3) return createRoom(attempt + 1);
-    onlineStatus("⚠️ Connection problem: " + esc(err.type || err.message));
-  });
+// Friendly explanation of what went wrong (with the technical code in small print for troubleshooting).
+function netError(e) {
+  const code = String((e && (e.code || e.message)) || "unknown");
+  let why;
+  if (/operation-not-allowed|admin-restricted/i.test(code)) why = "Online sign-in isn't switched on for this game yet (Firebase → Authentication → Anonymous).";
+  else if (/permission[_-]?denied/i.test(code)) why = "The game's online database isn't set up to allow rooms yet (Firebase → Realtime Database → Rules).";
+  else if (/firebase-load/i.test(code)) why = "The online service couldn't load. Check your internet connection, or whether this network blocks gstatic.com / firebaseio.com.";
+  else if (/timeout|network/i.test(code)) why = "The online service didn't respond. Check your internet connection and try again.";
+  else why = "Something went wrong connecting to the online service. Please try again.";
+  return `⚠️ ${why}<br><small style="opacity:.6">(${esc(code)})</small>`;
 }
 
-function joinRoom() {
-  if (!peerAvailable()) return;
+async function createRoom() {
+  closeOnline();
+  isHost = true; me = 0;
+  onlineStatus("Creating room…");
+  const token = {}; peer = token; refreshHome();
+  const fail = e => { if (peer !== token) return; peer = null; refreshHome(); onlineStatus(netError(e)); };
+  let F;
+  try { F = await withTimeout(fbSignIn(), CONNECT_TIMEOUT_MS); } catch (e) { return fail(e); }
+  if (peer !== token) return;
+  // Claim an unused room code (someone else's room can't be taken over).
+  let code = null, r = null, lastErr = null;
+  for (let k = 0; k < 5 && !code; k++) {
+    const c = makeCode(), cr = F.ref(F.db, "rooms/" + c);
+    try {
+      const res = await withTimeout(F.runTransaction(F.child(cr, "host"), cur => (cur ? undefined : fbUid)), CONNECT_TIMEOUT_MS);
+      if (res.committed) { code = c; r = cr; }
+    } catch (e) { lastErr = e; if (!/permission/i.test(String(e.code || e.message))) break; }
+  }
+  if (!code) return fail(lastErr || new Error("no-room-code"));
+  if (peer !== token) { F.remove(r).catch(() => {}); return; }
+  roomCode = code; roomRef = r; peer = r;
+  F.onDisconnect(r).remove(); // if the host disappears, the room disappears and every guest is told
+  F.set(F.child(r, "created"), F.serverTimestamp()).catch(() => {});
+  listen(F.onChildAdded(F.child(r, "players"), s => hostPlayerJoined(s.key, s.val())));
+  listen(F.onChildChanged(F.child(r, "players"), s => { const g = guests.find(x => x.uid === s.key); if (g) g.last = Date.now(); }));
+  listen(F.onChildRemoved(F.child(r, "players"), s => { const g = guests.find(x => x.uid === s.key); if (g) guestLeft(g); }));
+  listen(F.onChildAdded(F.child(r, "toHost"), s => {
+    const v = s.val() || {}, m = unpack(s);
+    F.remove(s.ref).catch(() => {});
+    const g = guests.find(x => x.uid === v.from);
+    if (!g || !m) return;
+    g.last = Date.now();
+    onHostMessage(g, m);
+  }));
+  renderLobby(); startHeartbeat(); refreshHome();
+}
+// Host: a guest's player entry appeared in the room.
+function hostPlayerJoined(uid, v) {
+  if (!v || !v.name || guests.some(g => g.uid === uid)) return;
+  // Turn people away if the room is full or a match is already running.
+  const full = guests.length >= MAX_PLAYERS - 1, busy = inMatch();
+  if (full || busy) { sendToUser(uid, { t: full ? "full" : "busy" }); return; }
+  const g = { uid, name: null, avatar: null, pi: null, last: Date.now(), c: { open: true, send: m => sendToUser(uid, m) } };
+  guests.push(g);
+  onHostMessage(g, { t: "hello", name: v.name, avatar: v.avatar });
+}
+
+async function joinRoom() {
   const code = $("joinCode").value.trim().toUpperCase();
   if (!/^[A-Z0-9]{5}$/.test(code)) { onlineStatus("Enter the 5-letter room code."); return; }
   closeOnline();
   isHost = false; me = 1;
   onlineStatus("Connecting…");
-  const p = peer = new Peer();
-  refreshHome();
-  let opened = false;
-  // Give up after a while with a helpful message (direct device-to-device links are often blocked on work/school networks).
-  const failJoin = msg => { if (peer !== p || opened) return; closeOnline(); refreshHome(); onlineStatus(msg); };
-  const joinTimer = setTimeout(() => failJoin(p.open ? NET_HELP_LINK : NET_HELP_SERVICE), CONNECT_TIMEOUT_MS);
-  p.on("open", () => {
-    onlineStatus("Found the room. Connecting to the host…");
-    const c = hostConn = p.connect(ROOM_PREFIX + code, { reliable: true });
-    c.on("open", () => { opened = true; clearTimeout(joinTimer); hostLast = Date.now(); startHeartbeat(); c.send({ t: "hello", name: myName(), avatar: myAvatar() }); onlineStatus("✅ Connected! Joining the room…"); refreshHome(); });
-    c.on("iceStateChanged", s => { if (!opened && s === "failed") { clearTimeout(joinTimer); failJoin(NET_HELP_LINK); } });
-    c.on("data", m => { hostLast = Date.now(); onGuestMessage(m); });
-    c.on("close", () => { if (hostConn !== c) return; if (opened) hostLeft(); else { clearTimeout(joinTimer); failJoin(NET_HELP_LINK); } });
-    c.on("error", () => { if (hostConn !== c) return; if (opened) hostLeft(); else { clearTimeout(joinTimer); failJoin(NET_HELP_LINK); } });
-  });
-  p.on("error", err => {
-    if (peer !== p) return;
-    onlineStatus(err.type === "peer-unavailable" ? "⚠️ No room found with that code. Check it and try again." : "⚠️ Connection problem: " + esc(err.type || err.message));
-  });
+  const token = {}; peer = token; refreshHome();
+  const fail = e => { if (peer !== token) return; peer = null; refreshHome(); onlineStatus(netError(e)); };
+  let F;
+  try { F = await withTimeout(fbSignIn(), CONNECT_TIMEOUT_MS); } catch (e) { return fail(e); }
+  if (peer !== token) return;
+  const r = F.ref(F.db, "rooms/" + code);
+  let hostSnap;
+  try { hostSnap = await withTimeout(F.get(F.child(r, "host")), CONNECT_TIMEOUT_MS); } catch (e) { return fail(e); }
+  if (peer !== token) return;
+  if (!hostSnap.exists()) { peer = null; refreshHome(); onlineStatus("⚠️ No room found with that code. Check it and try again."); return; }
+  roomRef = r; peer = r; roomCode = code;
+  hostConn = { open: true };
+  // Only broadcasts sent from now on matter (push ids are time-ordered).
+  const startKey = F.push(F.child(r, "toAll")).key;
+  listen(F.onChildAdded(F.query(F.child(r, "toAll"), F.orderByKey(), F.startAt(startKey)), s => { hostLast = Date.now(); const m = unpack(s); if (m) onGuestMessage(m); }));
+  listen(F.onChildAdded(F.child(r, "toUser/" + fbUid), s => { hostLast = Date.now(); const m = unpack(s); F.remove(s.ref).catch(() => {}); if (m) onGuestMessage(m); }));
+  listen(F.onValue(F.child(r, "host"), s => { if (!s.exists() && roomRef === r) hostLeft(); }));
+  listen(F.onValue(F.child(r, "hostSeen"), () => { hostLast = Date.now(); }));
+  const mine = F.child(r, "players/" + fbUid);
+  F.onDisconnect(mine).remove();
+  try { await withTimeout(F.set(mine, { name: myName(), avatar: myAvatar(), seen: F.serverTimestamp() }), CONNECT_TIMEOUT_MS); }
+  catch (e) { const keep = token; closeOnline(); peer = keep; return fail(e); }
+  hostLast = Date.now(); startHeartbeat();
+  onlineStatus("✅ Connected! Joining the room…"); refreshHome();
 }
 
 // --- Host side ---
@@ -1312,6 +1392,7 @@ function hostLeft() {
   if ($("results").classList.contains("active")) {
     ["againBtn", "nextEraBtn", "backBtn"].forEach(id => $(id).style.display = "none");
     $("rematchNote").textContent = "The host has closed the room.";
+    onlineStatus("The host closed the room. Create a new room or join another one.");
     return;
   }
   game = null;
