@@ -8,9 +8,9 @@
 <!-- Firebase: online rooms run through this game's Firebase Realtime Database (works on almost any network) -->
 <script type="module">
   import { initializeApp } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
-  import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+  import { getAuth, signInAnonymously, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
   import { getDatabase, ref, child, push, set, remove, get, onValue, onChildAdded, onChildChanged, onChildRemoved,
-           onDisconnect, serverTimestamp, runTransaction, query, orderByKey, startAt } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
+           onDisconnect, serverTimestamp, runTransaction, query, orderByKey, startAt, update, increment, orderByChild, limitToLast } from "https://www.gstatic.com/firebasejs/13.4.0/firebase-database.js";
   // Public web settings for this game's Firebase project (safe to include in a website).
   const app = initializeApp({
     apiKey: "AIzaSyCKqV_xU2PbQ6OgQoOwL96fhqqFTory9Es",
@@ -22,7 +22,9 @@
     appId: "1:397841569891:web:c8eceef429224f862c0056",
   });
   window.FB = { auth: getAuth(app), db: getDatabase(app), signInAnonymously, ref, child, push, set, remove, get, onValue,
-                onChildAdded, onChildChanged, onChildRemoved, onDisconnect, serverTimestamp, runTransaction, query, orderByKey, startAt };
+                onChildAdded, onChildChanged, onChildRemoved, onDisconnect, serverTimestamp, runTransaction, query, orderByKey, startAt,
+                update, increment, orderByChild, limitToLast,
+                createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged };
   window.dispatchEvent(new Event("fb-ready"));
 </script>
 <style>
@@ -92,6 +94,23 @@
   }
   input[type=text]::placeholder { color: #5b6378; }
   input[type=text]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px rgba(61, 107, 255, .2); }
+  input[type=password] {
+    width: 100%; padding: 12px 14px; font-size: 1rem; color: var(--text);
+    background: rgba(0, 0, 0, .3); border: 1px solid var(--border); border-radius: 12px; transition: border-color .15s, box-shadow .15s;
+  }
+  input[type=password]::placeholder { color: #5b6378; }
+  input[type=password]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px rgba(61, 107, 255, .2); }
+  .check-row { display: flex; align-items: center; gap: 8px; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--text); margin: 12px 0 0; }
+  .acct-badge { font-size: .72rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: rgba(46, 230, 166, .14); color: var(--good); }
+  .acct-badge.guest { background: rgba(255, 255, 255, .08); color: var(--muted); }
+  .sub-h { font-size: .8rem; font-weight: 600; color: var(--muted); margin-left: 6px; }
+  .rec-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 12px 0; text-align: center; }
+  .rec-grid div { background: rgba(0, 0, 0, .25); border: 1px solid var(--border); border-radius: 12px; padding: 10px 6px; color: var(--muted); font-size: .78rem; }
+  .rec-grid b { display: block; font-size: 1.5rem; color: #fff; }
+  .rec-head { display: flex; align-items: center; gap: 12px; }
+  .rec-head h2 { margin: 0; }
+  .lb-me td { background: rgba(61, 107, 255, .12); }
+  .lb-name { display: inline-flex; align-items: center; gap: 8px; }
 
   .modes { display: flex; gap: 6px; margin: 0 0 20px; padding: 5px; background: rgba(0, 0, 0, .3); border: 1px solid var(--border); border-radius: 14px; }
   .mode-btn {
@@ -473,18 +492,43 @@
 <section id="welcome" class="screen">
   <div class="stars">★ ★ ★ <span>★</span> ★ ★ ★</div>
   <h1>The American <span>Story</span></h1>
-  <p class="tagline">Create your player so your progress is saved every time you play.</p>
+  <p class="tagline">Create an account to save your character and all-time duel record on any device.</p>
   <div class="card welcome-card">
-    <h2>Create a username</h2>
-    <div class="welcome-row">
-      <input type="text" id="newUser" maxlength="20" placeholder="e.g. HistoryBuff76" autocomplete="off">
-      <button class="btn" id="createUserBtn">Let's go ▶</button>
+    <div class="modes" id="authTabs">
+      <button class="mode-btn selected" data-tab="signup">Create account</button>
+      <button class="mode-btn" data-tab="signin">Sign in</button>
+      <button class="mode-btn" data-tab="guest">Play as guest</button>
     </div>
+    <!-- Create account -->
+    <div class="auth-tab" id="tab-signup">
+      <label for="suName">Username</label>
+      <input type="text" id="suName" maxlength="16" placeholder="e.g. HistoryBuff76" autocomplete="username" spellcheck="false">
+      <label for="suPass" style="margin-top:12px">Password</label>
+      <input type="password" id="suPass" maxlength="64" placeholder="At least 6 characters" autocomplete="new-password">
+      <p class="hint">3–16 letters, numbers or _ for the username. <b>Write your password down:</b> there's no email on the account, so a forgotten password can't be reset.</p>
+    </div>
+    <!-- Sign in -->
+    <div class="auth-tab" id="tab-signin" hidden>
+      <label for="siName">Username</label>
+      <input type="text" id="siName" maxlength="16" placeholder="Your username" autocomplete="username" spellcheck="false">
+      <label for="siPass" style="margin-top:12px">Password</label>
+      <input type="password" id="siPass" maxlength="64" placeholder="Your password" autocomplete="current-password">
+      <p class="hint">Sign in on any phone or computer to pick up your character, progress and duel record.</p>
+    </div>
+    <!-- Guest (this device only) -->
+    <div class="auth-tab" id="tab-guest" hidden>
+      <label for="newUser">Guest name</label>
+      <input type="text" id="newUser" maxlength="20" placeholder="e.g. HistoryBuff76" autocomplete="off">
+      <p class="hint">Guest progress is saved only in this browser, and duels don't count toward the global leaderboard.</p>
+    </div>
+    <div id="avatarPick">
+      <label style="margin-top:14px">Pick your president avatar</label>
+      <div class="pres-grid" id="presGrid"></div>
+      <p class="pres-picked" id="presPicked"></p>
+    </div>
+    <label class="check-row" id="copyRow"><input type="checkbox" id="suCopy" checked> Bring over progress from <b id="copyName"></b> on this device</label>
     <p class="hint" id="userError"></p>
-    <label style="margin-top:6px">Pick your president avatar</label>
-    <div class="pres-grid" id="presGrid"></div>
-    <p class="pres-picked" id="presPicked"></p>
-    <p class="hint">Your unlocked eras, state stars and the questions you've already seen are saved under this name in this browser.</p>
+    <button class="btn" id="authBtn" style="width:100%">Create account ▶</button>
   </div>
   <div class="card welcome-card" id="existingBox">
     <h2>Or continue as</h2>
@@ -498,7 +542,8 @@
   <h1>The American <span>Story</span></h1>
   <p class="tagline">Duel a friend in American history trivia. 10 questions, 10 seconds each, no time to look it up.</p>
   <div class="player-bar">
-    <button class="player-chip" id="changeAvatarBtn" title="Change your avatar"><span id="playerAv"></span><b id="playerName"></b><span class="chip-edit">✎</span></button>
+    <button class="player-chip" id="changeAvatarBtn" title="Change your avatar"><span id="playerAv"></span><b id="playerName"></b><span class="acct-badge" id="acctBadge"></span><span class="chip-edit">✎</span></button>
+    <button class="back-btn" id="recordBtn">📊 My record</button>
     <button class="back-btn" id="switchBtn">Switch player</button>
   </div>
 
@@ -580,7 +625,7 @@
   </div>
 
   <div class="card">
-    <h2>Leaderboard</h2>
+    <h2>🌎 Global leaderboard <span class="sub-h">online duels · all time</span></h2>
     <div id="leaderboard"></div>
   </div>
 </section>
@@ -689,6 +734,15 @@
     <div class="wheel-result" id="wheelResult"></div>
     <button class="btn" id="spinBtn">🎡 Spin the wheel</button>
     <p class="hint center" id="wheelWait"></p>
+  </div>
+</div>
+
+<!-- My record dialog -->
+<div class="modal-backdrop" id="recordModal">
+  <div class="modal card">
+    <button class="sheet-close" id="recordClose" aria-label="Close">×</button>
+    <div id="recordBody"></div>
+    <div class="center" style="margin-top:14px"><button class="back-btn" id="signOutBtn">Sign out</button></div>
   </div>
 </div>
 
@@ -829,6 +883,7 @@ function updatePlayer(fn) {
   p.progress.history = p.progress.history || {}; p.progress.states = p.progress.states || {};
   p.seen = p.seen || {};
   fn(p); p.lastPlayed = Date.now(); saveStore(s);
+  if (p.cloud) scheduleCloudSave(); // accounts: save the change to Firebase too
 }
 // ---------- PRESIDENT AVATARS ----------
 const presById = id => (window.PRESIDENTS || []).find(p => p.id === id) || null;
@@ -891,35 +946,238 @@ function playerSummary(p) {
   const eras = PERIODS.filter(x => (h[x.id] ?? 0) >= PASS).length, stars = Object.values(st).filter(b => b >= PASS).length;
   return `${eras}/10 eras · ⭐ ${stars}/50`;
 }
+// ---------- ACCOUNTS (username + password, saved in Firebase) ----------
+// Firebase password sign-in needs an email address, so each username maps to a made-up address
+// that is never emailed. (That's also why a forgotten password can't be reset.)
+// Account data lives at users/UID (private to the player) and leaderboard/UID (public online-duel record).
+// A copy is kept on the device (key "@UID") so the game works exactly like a guest profile, and changes sync up.
+const ACCOUNT_RE = /^[A-Za-z0-9_]{3,16}$/;
+const acctEmail = u => u.toLowerCase() + "@players.the-american-story.app";
+const RECORD_BUCKETS = { online: "Online duels", local: "Same-screen duels", cpu: "Vs. computer" };
+let authTab = "signup";
+function accountUid() { const u = window.FB && window.FB.auth.currentUser; return u && !u.isAnonymous ? u.uid : null; }
+function authReady() { return fbReady().then(F => new Promise(res => { const off = F.onAuthStateChanged(F.auth, u => { off(); res(u); }); })); }
+const winPct = r => (r && r.played) ? Math.round(100 * ((r.w || 0) + (r.t || 0) / 2) / r.played) : 0;
+
+// Save the signed-in player's character + progress to Firebase (debounced so quick changes become one write).
+let cloudTimer = null;
+function scheduleCloudSave() { clearTimeout(cloudTimer); cloudTimer = setTimeout(cloudSave, 1200); }
+function cloudSave() {
+  const p = currentPlayer(), F = window.FB, uid = accountUid();
+  if (!F || !p || !p.cloud || p.cloud !== uid) return Promise.resolve();
+  return Promise.all([
+    F.update(F.ref(F.db, "users/" + uid), { name: p.name, avatar: p.avatar || null, progress: p.progress || {}, seen: p.seen || {}, lastPlayed: F.serverTimestamp() }),
+    F.update(F.ref(F.db, "leaderboard/" + uid), { name: p.name, avatar: p.avatar || null }),
+  ]).catch(() => {});
+}
+// After a duel: add the result to this player's all-time record (and the global leaderboard for online duels).
+function recordDuel(bucket, result, score) {
+  const p = currentPlayer();
+  if (!p || !p.cloud) return;
+  updatePlayer(pp => {
+    pp.record = pp.record || {};
+    const r = pp.record[bucket] = Object.assign({ w: 0, l: 0, t: 0, pts: 0, played: 0 }, pp.record[bucket]);
+    r[result]++; r.played++; r.pts += score;
+  });
+  const F = window.FB, uid = accountUid();
+  if (!F || uid !== p.cloud) return;
+  const upd = {};
+  ["users/" + uid + "/record/" + bucket].concat(bucket === "online" ? ["leaderboard/" + uid] : []).forEach(base => {
+    upd[base + "/" + result] = F.increment(1); upd[base + "/played"] = F.increment(1); upd[base + "/pts"] = F.increment(score);
+  });
+  if (bucket === "online") { upd["leaderboard/" + uid + "/name"] = p.name; upd["leaderboard/" + uid + "/avatar"] = p.avatar || null; }
+  F.update(F.ref(F.db), upd).catch(() => {});
+}
+// Put an account's data on this device and make it the current player.
+function putLocalAccount(uid, d) {
+  const s = loadStore(), key = "@" + uid;
+  Object.keys(s.players).forEach(k => { if (s.players[k].cloud && s.players[k].cloud !== uid) delete s.players[k]; }); // one account per device
+  const old = s.players[key] || {};
+  s.players[key] = {
+    name: d.name || old.name || "Player", avatar: d.avatar || old.avatar || null, cloud: uid,
+    created: old.created || Date.now(), lastPlayed: Date.now(),
+    progress: { history: (d.progress && d.progress.history) || {}, states: (d.progress && d.progress.states) || {} },
+    seen: d.seen || {}, record: d.record || {},
+  };
+  s.current = key; saveStore(s);
+}
+// Coming back on a device: combine what's saved online with what's on this device (keep the best scores).
+function mergeFromCloud(d) {
+  const p = currentPlayer(); if (!p || !d) return;
+  const best = (a = {}, b = {}) => { const o = { ...a }; Object.entries(b).forEach(([k, v]) => { o[k] = Math.max(o[k] ?? -1, v); }); return o; };
+  const pr = d.progress || {};
+  putLocalAccount(p.cloud, {
+    name: d.name || p.name, avatar: d.avatar || p.avatar,
+    progress: { history: best(p.progress && p.progress.history, pr.history), states: best(p.progress && p.progress.states, pr.states) },
+    seen: d.seen || p.seen, record: d.record || p.record,
+  });
+  scheduleCloudSave();
+}
+function authMessage(e) {
+  const c = String((e && (e.code || e.message)) || "");
+  if (/email-already-in-use/.test(c)) return "That username is already taken. Try another one.";
+  if (/invalid-credential|wrong-password|user-not-found|invalid-login|invalid-email/.test(c)) return "That username and password don't match. Check them and try again.";
+  if (/weak-password/.test(c)) return "Password must be at least 6 characters.";
+  if (/too-many-requests/.test(c)) return "Too many tries. Wait a minute and try again.";
+  if (/operation-not-allowed/.test(c)) return "Accounts aren't switched on yet (Firebase → Authentication → Email/Password).";
+  if (/permission[_-]?denied/i.test(c)) return "The game's database rules need updating for accounts.";
+  return netError(e).replace(/^⚠️ /, "");
+}
+function authErr(msg) { $("userError").innerHTML = "⚠️ " + msg; }
+const AUTH_LABELS = { signup: "Create account ▶", signin: "Sign in ▶", guest: "Play as guest ▶" };
+function authBusy(on, label) { $("authBtn").disabled = on; $("authBtn").textContent = on ? label : AUTH_LABELS[authTab]; }
+
+async function signUp() {
+  const name = $("suName").value.trim(), pw = $("suPass").value;
+  if (!ACCOUNT_RE.test(name)) return authErr("Usernames are 3–16 letters, numbers or _ (no spaces).");
+  if (pw.length < 6) return authErr("Password must be at least 6 characters.");
+  const src = $("copyRow").style.display !== "none" && $("suCopy").checked ? currentPlayer() : null;
+  authBusy(true, "Creating account…");
+  try {
+    const F = await withTimeout(fbReady(), CONNECT_TIMEOUT_MS);
+    const cred = await withTimeout(F.createUserWithEmailAndPassword(F.auth, acctEmail(name), pw), CONNECT_TIMEOUT_MS);
+    const uid = cred.user.uid;
+    const d = { name, avatar: newAvatar || null, progress: (src && src.progress) || { history: {}, states: {} }, seen: (src && src.seen) || {}, record: {} };
+    await withTimeout(F.set(F.ref(F.db, "users/" + uid), { name: d.name, avatar: d.avatar, progress: d.progress, seen: d.seen, created: F.serverTimestamp() }), CONNECT_TIMEOUT_MS);
+    await F.set(F.ref(F.db, "leaderboard/" + uid), { name, avatar: d.avatar, w: 0, l: 0, t: 0, played: 0, pts: 0 }).catch(() => {});
+    putLocalAccount(uid, d);
+    $("suPass").value = "";
+    toast(`Account created. Welcome, ${name}!`); enterApp();
+  } catch (e) { authErr(authMessage(e)); }
+  finally { authBusy(false); }
+}
+async function signIn() {
+  const name = $("siName").value.trim(), pw = $("siPass").value;
+  if (!ACCOUNT_RE.test(name) || !pw) return authErr("Enter your username and password.");
+  authBusy(true, "Signing in…");
+  try {
+    const F = await withTimeout(fbReady(), CONNECT_TIMEOUT_MS);
+    const cred = await withTimeout(F.signInWithEmailAndPassword(F.auth, acctEmail(name), pw), CONNECT_TIMEOUT_MS);
+    const snap = await withTimeout(F.get(F.ref(F.db, "users/" + cred.user.uid)), CONNECT_TIMEOUT_MS);
+    const d = snap.val() || { name };
+    putLocalAccount(cred.user.uid, d);
+    $("siPass").value = "";
+    toast(`Welcome back, ${d.name || name}!`); enterApp();
+  } catch (e) { authErr(authMessage(e)); }
+  finally { authBusy(false); }
+}
+async function signOutAccount() {
+  clearTimeout(cloudTimer);
+  try { await withTimeout(cloudSave(), 5000); } catch {}
+  closeOnline();
+  const F = window.FB;
+  try { if (F) await F.signOut(F.auth); } catch {}
+  const s = loadStore();
+  Object.keys(s.players).forEach(k => { if (s.players[k].cloud) delete s.players[k]; });
+  s.current = null; saveStore(s);
+  $("recordModal").classList.remove("show");
+  authTab = "signin"; toast("Signed out."); showWelcome();
+}
+
+// ---------- WELCOME SCREEN ----------
+function setAuthTab(tab) {
+  authTab = tab;
+  document.querySelectorAll("#authTabs .mode-btn").forEach(b => b.classList.toggle("selected", b.dataset.tab === tab));
+  ["signup", "signin", "guest"].forEach(t => $("tab-" + t).hidden = t !== tab);
+  $("avatarPick").style.display = tab === "signin" ? "none" : "";
+  const cur = currentPlayer(), canCopy = tab === "signup" && cur && !cur.cloud;
+  $("copyRow").style.display = canCopy ? "" : "none";
+  if (canCopy) $("copyName").textContent = cur.name;
+  $("authBtn").disabled = false;
+  $("authBtn").textContent = AUTH_LABELS[tab];
+  $("userError").textContent = "";
+}
+document.querySelectorAll("#authTabs .mode-btn").forEach(b => b.onclick = () => setAuthTab(b.dataset.tab));
+$("authBtn").onclick = () => (authTab === "signup" ? signUp() : authTab === "signin" ? signIn() : createUser());
+["suName", "suPass", "siName", "siPass", "newUser"].forEach(id => $(id).addEventListener("keydown", e => { if (e.key === "Enter") $("authBtn").click(); }));
+
 function showWelcome() {
   closeOnline(); closeSheet();
-  const players = Object.values(loadStore().players).sort((a, b) => (b.lastPlayed || 0) - (a.lastPlayed || 0));
+  const store = loadStore();
+  const players = Object.entries(store.players).sort((a, b) => (b[1].lastPlayed || 0) - (a[1].lastPlayed || 0));
   $("existingBox").style.display = players.length ? "" : "none";
-  $("playerList").innerHTML = players.map(p => `<button class="player-item" data-name="${esc(p.name)}"><b>${avatarHTML(p.avatar, 40)}${esc(p.name)}</b><span>${playerSummary(p)}</span></button>`).join("");
-  $("playerList").querySelectorAll(".player-item").forEach(b => b.onclick = () => { selectPlayer(b.dataset.name); toast(`Welcome back, ${b.dataset.name}!`); enterApp(); });
+  $("playerList").innerHTML = players.map(([key, p]) => `<button class="player-item" data-key="${esc(key)}"><b>${avatarHTML(p.avatar, 40)}${esc(p.name)}${p.cloud ? ' <span class="acct-badge">☁️ Account</span>' : ' <span class="acct-badge guest">Guest</span>'}</b><span>${playerSummary(p)}</span></button>`).join("");
+  $("playerList").querySelectorAll(".player-item").forEach(b => b.onclick = () => {
+    const s = loadStore(); if (!s.players[b.dataset.key]) return;
+    s.current = b.dataset.key; s.players[b.dataset.key].lastPlayed = Date.now(); saveStore(s);
+    toast(`Welcome back, ${s.players[b.dataset.key].name}!`); enterApp();
+  });
   $("newUser").value = ""; $("userError").textContent = "";
   const list = window.PRESIDENTS || [];
   newAvatar = list.length ? list[Math.floor(Math.random() * list.length)].id : null; // start with a random president
   renderPresGrid("presGrid", "presPicked", newAvatar, id => newAvatar = id);
+  setAuthTab(authTab);
   show("welcome");
 }
 function createUser() {
   const name = $("newUser").value.trim().replace(/\s+/g, " ");
-  if (!USERNAME_RE.test(name)) { $("userError").textContent = "Use 2–20 letters, numbers, spaces, or _ . ' -"; return; }
-  if (loadStore().players[name.toLowerCase()]) { $("userError").textContent = `"${name}" already exists on this device. Pick it from the list below, or choose another name.`; return; }
-  selectPlayer(name, newAvatar); toast(`Welcome, ${name}! Your progress will be saved.`); enterApp();
+  if (!USERNAME_RE.test(name)) { authErr("Use 2–20 letters, numbers, spaces, or _ . ' -"); return; }
+  if (loadStore().players[name.toLowerCase()]) { authErr(`"${esc(name)}" already exists on this device. Pick it from the list below, or choose another name.`); return; }
+  selectPlayer(name, newAvatar); toast(`Welcome, ${name}! Your progress will be saved on this device.`); enterApp();
 }
 function enterApp() {
   const p = currentPlayer();
   if (!p) return showWelcome();
   $("playerName").textContent = p.name;
   $("playerAv").innerHTML = avatarHTML(p.avatar, 32);
+  $("acctBadge").textContent = p.cloud ? "☁️ Account" : "Guest";
+  $("acctBadge").className = "acct-badge" + (p.cloud ? "" : " guest");
   setMode(mode);
   goHome();
 }
-$("createUserBtn").onclick = createUser;
-$("newUser").addEventListener("keydown", e => { if (e.key === "Enter") createUser(); });
+// On page load: if the current player is an account, make sure it's still signed in and pull in any
+// progress from other devices. If it was signed out, ask for the password again.
+async function boot() {
+  const p = currentPlayer();
+  if (p && p.cloud) {
+    let u;
+    try { u = await withTimeout(authReady(), 10000); } catch { return enterApp(); } // online service unavailable: keep playing
+    if (!u || u.uid !== p.cloud) {
+      const s = loadStore(); delete s.players[s.current]; s.current = null; saveStore(s);
+      authTab = "signin"; return showWelcome();
+    }
+    try { const F = window.FB, snap = await withTimeout(F.get(F.ref(F.db, "users/" + u.uid)), 10000); if (snap.exists()) mergeFromCloud(snap.val()); } catch {}
+  }
+  enterApp();
+}
 $("switchBtn").onclick = showWelcome;
+
+// ---------- MY RECORD ----------
+async function openRecord() {
+  const p = currentPlayer(); if (!p) return;
+  const body = $("recordBody");
+  const head = `<div class="rec-head">${avatarHTML(p.avatar, 52)}<div><h2>${esc(p.name)}</h2><span class="acct-badge${p.cloud ? "" : " guest"}">${p.cloud ? "☁️ Account" : "Guest"}</span></div></div>`;
+  $("signOutBtn").style.display = p.cloud ? "" : "none";
+  if (!p.cloud) {
+    body.innerHTML = head + `<p class="hint" style="margin-top:14px">Guests don't have an all-time duel record. Create an account to track your wins, losses and ties on every device and appear on the global leaderboard. Your current progress can come with you.</p>
+      <button class="btn" id="recToSignup" style="width:100%">Create an account</button>`;
+    $("recToSignup").onclick = () => { $("recordModal").classList.remove("show"); authTab = "signup"; showWelcome(); };
+  } else {
+    const rec = p.record || {}, on = rec.online || {};
+    const line = k => { const r = rec[k] || {}; return `<tr><td>${RECORD_BUCKETS[k]}</td><td>${r.w || 0}</td><td>${r.l || 0}</td><td>${r.t || 0}</td><td>${winPct(r)}%</td><td>${r.pts || 0}</td></tr>`; };
+    body.innerHTML = head +
+      `<h3 style="margin:16px 0 0">🌎 Online duels (all time)</h3>
+       <div class="rec-grid"><div><b>${on.w || 0}</b>Wins</div><div><b>${on.l || 0}</b>Losses</div><div><b>${on.t || 0}</b>Ties</div><div><b>${winPct(on)}%</b>Win rate</div></div>
+       <p class="hint center" id="recRank">${on.played ? "Finding your global rank…" : "Play an online duel to get on the global leaderboard."}</p>
+       <div class="review-wrap"><table><tr><th>Duel type</th><th>W</th><th>L</th><th>T</th><th>Win %</th><th>Points</th></tr>${Object.keys(RECORD_BUCKETS).map(line).join("")}</table></div>`;
+    if (on.played) {
+      try {
+        const F = await withTimeout(fbReady(), 8000);
+        const snap = await withTimeout(F.get(F.query(F.ref(F.db, "leaderboard"), F.orderByChild("w"), F.limitToLast(500))), 8000);
+        const rows = []; snap.forEach(c => { const v = c.val() || {}; if (v.played > 0) rows.push({ uid: c.key, ...v }); });
+        rows.sort(lbOrder);
+        const i = rows.findIndex(r => r.uid === p.cloud);
+        $("recRank").textContent = i >= 0 ? `Global rank: #${i + 1} of ${rows.length} players` : "";
+      } catch { $("recRank").textContent = ""; }
+    }
+  }
+  $("recordModal").classList.add("show");
+}
+$("recordBtn").onclick = openRecord;
+$("recordClose").onclick = () => $("recordModal").classList.remove("show");
+$("recordModal").onclick = e => { if (e.target === $("recordModal")) $("recordModal").classList.remove("show"); };
+$("signOutBtn").onclick = signOutAccount;
+
 
 // ---------- PROGRESS (per player) ----------
 function loadProgress() {
@@ -965,11 +1223,27 @@ function recordResult(name, score, won) {
   e.name = name; e.played++; e.points += score + (won ? WIN_BONUS : 0); if (won) e.wins++;
   b[key] = e; saveBoard(b);
 }
-function renderBoard() {
-  const rows = Object.values(loadBoard()).sort((x, y) => y.points - x.points).slice(0, 10);
-  if (!rows.length) { $("leaderboard").innerHTML = '<p class="empty">No duels yet. Be the first on the board!</p>'; return; }
-  $("leaderboard").innerHTML = "<table><tr><th>#</th><th>Player</th><th>Points</th><th>Wins</th><th>Duels</th></tr>" +
-    rows.map((r, i) => `<tr><td>${["🥇","🥈","🥉"][i] || i + 1}</td><td>${esc(r.name)}</td><td>${r.points.toLocaleString()}</td><td>${r.wins}</td><td>${r.played}</td></tr>`).join("") + "</table>";
+// Global leaderboard: every account's all-time ONLINE duel record, ranked by wins, then win rate, then points.
+const lbOrder = (a, b) => ((b.w || 0) - (a.w || 0)) || (winPct(b) - winPct(a)) || ((b.pts || 0) - (a.pts || 0));
+let boardLoading = 0;
+async function renderBoard() {
+  const el = $("leaderboard"), job = ++boardLoading;
+  if (!el.dataset.loaded) el.innerHTML = '<p class="empty">Loading the global leaderboard…</p>';
+  try {
+    const F = await withTimeout(fbReady(), 10000);
+    const snap = await withTimeout(F.get(F.query(F.ref(F.db, "leaderboard"), F.orderByChild("w"), F.limitToLast(100))), 10000);
+    if (job !== boardLoading) return;
+    const rows = []; snap.forEach(c => { const v = c.val() || {}; if (v.played > 0) rows.push({ uid: c.key, ...v }); });
+    rows.sort(lbOrder);
+    const meUid = (currentPlayer() || {}).cloud;
+    el.dataset.loaded = "1";
+    if (!rows.length) { el.innerHTML = '<p class="empty">No online duels yet. Create an account and win one to top the board!</p>'; return; }
+    el.innerHTML = '<div class="review-wrap"><table><tr><th>#</th><th>Player</th><th>W</th><th>L</th><th>T</th><th>Win %</th></tr>' +
+      rows.slice(0, 10).map((r, i) => `<tr class="${r.uid === meUid ? "lb-me" : ""}"><td>${["🥇", "🥈", "🥉"][i] || i + 1}</td><td><span class="lb-name">${avatarHTML(presById(r.avatar) ? r.avatar : null, 26)}${esc(String(r.name || "Player").slice(0, 20))}</span></td><td>${r.w || 0}</td><td>${r.l || 0}</td><td>${r.t || 0}</td><td>${winPct(r)}%</td></tr>`).join("") +
+      "</table></div>" + (meUid ? "" : '<p class="hint center">Only accounts appear here. Guests can create an account from 📊 My record.</p>');
+  } catch {
+    if (job === boardLoading && !el.dataset.loaded) el.innerHTML = "<p class=\"empty\">The global leaderboard couldn't load right now. Check your internet connection.</p>";
+  }
 }
 
 // ---------- HOME ----------
@@ -1879,6 +2153,17 @@ function endDuel() {
   if (mode === "solo") recordResult(names[0], scores[0], false);
   else if (mode === "pvp") { recordResult(names[0], scores[0], winner === 0); recordResult(names[1], scores[1], winner === 1); }
   else { const lp = localPlayer(); recordResult(names[lp], scores[lp], winner === lp); }
+  // Accounts: add this duel to the signed-in player's all-time record (Player 1 on a shared screen).
+  let recordNote = "";
+  if (mode !== "solo" && isMatch()) {
+    const lp = localPlayer(), res = winner === lp ? "w" : (winner === -1 && leaders.includes(lp)) ? "t" : "l";
+    const bucket = mode === "online" ? "online" : mode === "pvp" ? "local" : "cpu";
+    if ((currentPlayer() || {}).cloud) {
+      recordDuel(bucket, res, scores[lp]);
+      const r = (currentPlayer().record || {})[bucket] || {};
+      recordNote = `📊 Added to your all-time record (${RECORD_BUCKETS[bucket].toLowerCase()}): ${r.w || 0} W · ${r.l || 0} L · ${r.t || 0} T`;
+    } else recordNote = "Create an account (📊 My record) to keep an all-time duel record.";
+  }
   const lost = winner !== -1 && mode !== "pvp" && winner !== localPlayer();
   if (mode === "solo") {
     const r = game.right[0];
@@ -1927,7 +2212,7 @@ function endDuel() {
     }
   }
   $("progressBanner").textContent = banner;
-  $("savedNote").textContent = ctx && ctx.type !== "match" && currentPlayer() ? `💾 Saved to ${currentPlayer().name}'s progress` : "";
+  $("savedNote").textContent = ctx && ctx.type !== "match" && currentPlayer() ? `💾 Saved to ${currentPlayer().name}'s progress` : recordNote;
   $("progressBanner").className = "progress-banner " + (passed ? "pass" : "fail");
 
   const canControl = !isGuest();
@@ -1975,7 +2260,7 @@ document.addEventListener("keydown", e => {
 });
 
 mode = "solo";
-enterApp(); // shows the username screen first if no player is signed in on this device
+boot(); // checks the account (if any), then shows the home screen, or the sign-in screen if nobody is signed in
 </script>
 </body>
 </html>
